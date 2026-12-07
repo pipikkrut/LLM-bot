@@ -287,7 +287,7 @@ def train():
         if IS_MAIN:
             print(f"\n=== до обучения | {format_losses(baseline)} ===\n")
 
-    model = (DDP(raw_model, device_ids=[LOCAL_RANK] if USE_AMP else None, broadcast_buffers=False)
+    model = (DDP(raw_model, device_ids=[LOCAL_RANK] if USE_AMP else None, broadcast_buffers=False, gradient_as_bucket_view=True)
              if DDP_ON else raw_model)
     if COMPILE:
         model = torch.compile(model)  # оценка и генерация идут через raw_model, поэтому не перекомпилируются
