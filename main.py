@@ -105,6 +105,7 @@ def load_model(path, dtype):
     # Веса для обучения держим в fp32 (мастер-копия), а считаем в bf16/fp16 через autocast:
     # при чистом bf16 мелкие обновления (LR ~3e-5) просто теряются из-за округления.
     model = AutoModelForCausalLM.from_pretrained(path)
+    model.config.use_cache = False
     return model.to(dtype)
 
 
