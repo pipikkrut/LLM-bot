@@ -4,7 +4,7 @@ CONFIG = {
     # поэтому VOCAB_SIZE / EMBEDDING_DIM / N_HEAD / N_LAYERS / DROPOUT больше не нужны.
     "MODEL_NAME": "Qwen/Qwen3-0.6B-Base",  # имя на Hugging Face или путь к локальной папке
     "BLOCK_SIZE": 1024,                    # длина окна в токенах (модель умеет и больше, но дороже по памяти)
-    "GRAD_CHECKPOINT": False,              # True = меньше VRAM, но примерно на 30% медленнее
+    "GRAD_CHECKPOINT": True,              # True = меньше VRAM, но примерно на 30% медленнее
 
     # ---------- обучение ----------
     # Токенов за шаг = BATCH_SIZE * BLOCK_SIZE * GRAD_ACCUM = 4 * 1024 * 32 = 131 072.
