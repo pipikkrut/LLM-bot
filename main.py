@@ -37,7 +37,7 @@ COMPILE = CONFIG.get("COMPILE", False)
 # Оптимизации памяти и лимит времени одной сессии (0 = без лимита)
 USE_8BIT_ADAM = CONFIG.get("USE_8BIT_ADAM", True)
 USE_CHUNKED_LOSS = CONFIG.get("USE_CHUNKED_LOSS", True)
-LOSS_CHUNK_TOKENS = CONFIG.get("LOSS_CHUNK_TOKENS", 512)
+LOSS_CHUNK_TOKENS = CONFIG.get("LOSS_CHUNK_TOKENS", 1024)
 MAX_HOURS = CONFIG.get("MAX_HOURS", 0)
 
 TRAIN_BIN = Path("data/train.bin")
@@ -123,7 +123,7 @@ class ChunkedLossWrapper(torch.nn.Module):
     Убирает пиковое выделение памяти под все логиты [B, S, 152k] в fp32 (~2-4.5 ГБ).
     """
 
-    def __init__(self, lm, chunk_tokens=512):
+    def __init__(self, lm, chunk_tokens=1024):
         super().__init__()
         self.lm = lm
         self.chunk_tokens = chunk_tokens
@@ -279,13 +279,13 @@ def save_checkpoints(model, optimizer, scaler, step, best_val, is_best, opt_name
 
 def load_checkpoint_safe(path):
     try:
-        return torch.load(path, map_location=DEVICE, weights_only=True)
+        return torch.load(path, map_location="cpu", weights_only=True)
     except (pickle.UnpicklingError, RuntimeError) as exc:
         if "weights_only" not in str(exc) and "Unsupported global" not in str(exc):
             raise
         if IS_MAIN:
             print("Повторная загрузка чекпоинта с weights_only=False...")
-        return torch.load(path, map_location=DEVICE, weights_only=False)
+        return torch.load(path, map_location="cpu", weights_only=False)
 
 
 def reduce_mean(value):
@@ -378,6 +378,10 @@ def train():
         optimizer.load_state_dict(ckpt["optimizer"])
         scaler.load_state_dict(ckpt["scaler"])
         step, best_val = ckpt["step"], ckpt["best_val"]
+        del ckpt
+        # Сдвигаем сиды по шагу, чтобы при продолжении не повторять батчи из прошлой сессии
+        torch.manual_seed(1337 + step * 10_007)
+        np.random.seed(1337 + RANK + step * 10_007)
         if IS_MAIN:
             print(f"Продолжаем с шага {step}, лучший val loss: {best_val:.4f}")
     else:
@@ -401,6 +405,7 @@ def train():
     run_start = time.time()
     t0 = time.time()
     tokens_since = 0
+    steps_since_log = 0
     running_loss = torch.zeros((), device=DEVICE)
 
     while step < MAX_STEPS:
@@ -424,6 +429,7 @@ def train():
 
         step += 1
         tokens_since += tokens_per_step
+        steps_since_log += 1
 
         if step % LOG_INTERVAL == 0:
             dt = max(time.time() - t0, 1e-6)
@@ -431,11 +437,11 @@ def train():
             eta_min = (MAX_STEPS - step) * tokens_per_step / speed / 60
             if IS_MAIN:
                 print(
-                    f"шаг {step}/{MAX_STEPS} | loss {running_loss.item() / LOG_INTERVAL:.4f} "
+                    f"шаг {step}/{MAX_STEPS} | loss {running_loss.item() / steps_since_log:.4f} "
                     f"| lr {lr:.2e} | {speed:,.0f} ток/с | осталось ~{eta_min:.1f} мин"
                 )
             running_loss.zero_()
-            tokens_since, t0 = 0, time.time()
+            tokens_since, steps_since_log, t0 = 0, 0, time.time()
 
         time_limit_hit = False
         if MAX_HOURS and MAX_HOURS > 0:
@@ -482,7 +488,7 @@ def train():
 def run_generate(prompt):
     path = BEST_DIR if BEST_DIR.exists() else MODEL_NAME
     print(f"[модель: {path}]")
-    model = load_model(path, torch.bfloat16 if USE_AMP else torch.float32).to(DEVICE)
+    model = load_model(path, AMP_DTYPE if USE_AMP else torch.float32).to(DEVICE)
     print(generate_text(model, prompt, max_new_tokens=150, temperature=0.6, top_k=10, top_p=0.99))
 
 

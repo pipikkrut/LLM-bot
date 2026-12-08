@@ -3,7 +3,7 @@ import torch
 import torch_directml
 from transformers import AutoTokenizer, AutoModelForCausalLM
 
-MODEL_PATH = "model"
+MODEL_PATH = "checkpoints"
 
 device = torch_directml.device()
 
@@ -35,8 +35,10 @@ while True:
             **inputs,
             max_new_tokens=100,
             do_sample=True,
-            temperature=0.8,
+            temperature=0.7,
+            top_k=40,
             top_p=0.9,
+            repetition_penalty=1.15,
             pad_token_id=tokenizer.eos_token_id
         )
 
