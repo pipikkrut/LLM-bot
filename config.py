@@ -6,8 +6,8 @@ CONFIG = {
 
     # ---------- обучение ----------
     # 4 * 512 * 64 = 131 072 токенов за шаг (совпадает с прошлой сессией)
-    "BATCH_SIZE": 4,
-    "GRAD_ACCUM": 64,
+    "BATCH_SIZE": 2,
+    "GRAD_ACCUM": 128,
     "MAX_STEPS": 3800,
     "WARMUP_STEPS": 200,
     "LEARNING_RATE": 3e-5,
