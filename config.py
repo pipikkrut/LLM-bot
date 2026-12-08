@@ -19,7 +19,7 @@ CONFIG = {
     "USE_8BIT_ADAM": True,                 # должен совпадать с прошлой сессией (AdamW8bit)
     "USE_CHUNKED_LOSS": True,
     "LOSS_CHUNK_TOKENS": 1024,             # режем на 2 куска без перегруза VRAM на BATCH_SIZE=4
-    "MAX_HOURS": 11,                     # безопасный лимит под 12ч сессию Kaggle
+    "MAX_HOURS": 10,                     # безопасный лимит под 12ч сессию Kaggle
 
     # ---------- оценка и логи ----------
     "EVAL_INTERVAL": 500,
