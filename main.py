@@ -40,8 +40,8 @@ USE_CHUNKED_LOSS = CONFIG.get("USE_CHUNKED_LOSS", True)
 LOSS_CHUNK_TOKENS = CONFIG.get("LOSS_CHUNK_TOKENS", 1024)
 MAX_HOURS = CONFIG.get("MAX_HOURS", 0)
 
-TRAIN_BIN = Path("data/train.bin")
-VAL_BIN = Path("data/val.bin")
+TRAIN_BIN = Path("data/cpt/train.bin")
+VAL_BIN = Path("data/cpt/val.bin")
 CKPT_DIR = Path(CONFIG["CKPT_DIR"])
 LAST_CKPT = CKPT_DIR / "ckpt_last.pt"   # веса + оптимизатор + шаг (для продолжения)
 BEST_DIR = CKPT_DIR / "best"            # лучшая модель по val loss в формате Hugging Face
