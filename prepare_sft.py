@@ -127,6 +127,8 @@ MENTION_RE = re.compile(r"@\w{2,32}")
 KEEP_MENTIONS = {"@everyone", "@here"}
 DISCORD_EMOJI_RE = re.compile(r"<a?:(\w+):\d+>")
 CMD_RE = re.compile(r"^[/!][A-Za-zА-Яа-я]\w*(?:@\w+)?(?:\s|$)")
+# массовые пинги: бот не должен учиться их писать (в Discord это пингует весь сервер), но в контексте они остаются
+MASS_PING_RE = re.compile(r"@(?:everyone|here)\b", re.I)
 HAS_CONTENT_RE = re.compile(r"\w|[\U0001F000-\U0001FAFF☀-➿]")
 
 
@@ -475,24 +477,43 @@ def first_name(ids):
     return str(ids[0])
 
 
+_WARNED_ALIASES = set()
+
+
 def author_table(chat, people):
     key_ids = {}
     for r in chat.msgs:
         key_ids.setdefault(r.key, set()).update(r.ids)
     key_ids = {k: sorted(v, key=str) for k, v in key_ids.items()}
     table, used, unk = {}, set(), 0
+    canon = {}     # ключ автора -> ключ его записи в people.json (несколько аккаунтов одного человека в чате = один автор)
+    by_entry = {}  # запись people.json -> ключ, под которым она представлена в чате
     for key, ids in key_ids.items():
         e = people.lookup(ids)
         if e and clean_alias(e.get("alias") or ""):
+            if id(e) in by_entry:
+                canon[key] = by_entry[id(e)]
+                continue
+            by_entry[id(e)] = key
             alias, train = clean_alias(e["alias"]), bool(e.get("train", False))
         else:  # нет записи или пустой alias: настоящее имя в датасет не попадает
             unk += 1
             alias, train = f"Участник {unk}", people.unknown_train
+        canon[key] = key
         base, n = alias, 2
         while alias in used:
             alias, n = f"{base} {n}", n + 1
+        if alias != base and (chat.name, base) not in _WARNED_ALIASES:
+            _WARNED_ALIASES.add((chat.name, base))
+            print(f"ВНИМАНИЕ: в чате «{chat.name}» две разные записи people.json с алиасом «{base}» (второй стал «{alias}»). "
+                  f"Если это один человек с двумя аккаунтами, объедините их идентификаторы в одной записи match.")
         used.add(alias)
         table[key] = (alias, train)
+    # аккаунты одной записи сливаются в одного автора: общие реплики, общая цель, общие ответы (reply)
+    for r in chat.msgs:
+        r.key = canon.get(r.key, r.key)
+        if r.reply_key:
+            r.reply_key = canon.get(r.reply_key, r.reply_key)
     mention_map = {}
     for e in people.entries:
         if clean_alias(e.get("alias") or ""):
@@ -500,7 +521,7 @@ def author_table(chat, people):
                 mention_map[nk(s)] = clean_alias(e["alias"])
     for key, ids in key_ids.items():
         for s in ids:
-            mention_map[nk(s)] = table[key][0]
+            mention_map[nk(s)] = table[canon[key]][0]
     for ids in chat.extra_ids:
         e = people.lookup(ids)
         if e and clean_alias(e.get("alias") or ""):
@@ -521,8 +542,29 @@ def scan(chats):
     for (src, key), a in rows:
         print(f"{src:9} {sum(a['n'].values()):>9}  {' | '.join(sorted(a['names']))}  | {len(a['n'])}")
     print(f"\nчатов: {len(chats)}, авторов: {len(rows)}")
+    chat_table(chats)
     gap_histogram(chats)
     return rows
+
+
+_SCAN_NOISE_RE = re.compile(r"https?://\S+|<[@#&!]+\d+>|\[[^\]]*\]")
+
+
+def chat_table(chats):
+    """Сколько в каждом чате живого текста: помогает решить, стоит ли брать чат, где в основном фото и видео."""
+    import statistics
+    print("\nЧаты: доля сообщений с текстом, только с медиа, коротких (≤2 слов) и медиана слов в текстовых сообщениях")
+    print(f"  {'чат':30} {'сообщ.':>7} {'с текстом':>10} {'только медиа':>13} {'коротких':>9} {'медиана':>8}")
+    for c in sorted(chats, key=lambda c: -len(c.msgs)):
+        if not c.msgs:
+            continue
+        w = [len(re.findall(r"\w+", _SCAN_NOISE_RE.sub(" ", r.text))) for r in c.msgs]
+        txt = [x for x in w if x > 0]
+        media_only = sum(1 for r, x in zip(c.msgs, w) if x == 0 and r.media)
+        n = len(c.msgs)
+        print(f"  {c.name[:30]:30} {n:>7} {len(txt) / n:>10.0%} {media_only / n:>13.0%} "
+              f"{sum(x <= 2 for x in txt) / max(1, len(txt)):>9.0%} {statistics.median(txt) if txt else 0:>8.0f}")
+    print("  (в выводе clean_chats.py сообщения «только медиа» уже удалены; чтобы увидеть их долю, укажите --input на сырые экспорты)")
 
 
 def gap_histogram(chats):
@@ -576,6 +618,7 @@ class Turn:
     tgt: list = field(default_factory=list)    # цель: чистый текст сообщений
     reps: list = field(default_factory=list)   # для каждой строки: ключ автора, которому она отвечает ("" если не ответ)
     cont: bool = False                         # продолжение: тот же автор после паузы больше merge-gap, чужих реплик не было
+    ping: bool = False                         # в реплике есть @everyone / @here
 
 
 def make_turns(msgs, table, mention_re, mention_map, redact_re, stats):
@@ -620,6 +663,7 @@ def session_turns(session, table, merge_gap):
             t = Turn(r.key, alias, train, cont=same_author)
             turns.append(t)
         t.lines.append(line)
+        t.ping = t.ping or bool(MASS_PING_RE.search(line))
         t.reps.append(r.reply_key if r.reply_key and r.reply_key != r.key else "")
         if tgt:
             t.tgt.append(tgt)
@@ -631,7 +675,11 @@ def segments(msgs):
     segs = []
     for j, m in enumerate(msgs):
         segs.append((f"{IM_START}{m['role']}\n", False))
-        segs.append((m["content"], m["train"]))
+        if m.get("prefix"):   # «Имя:» перед ответом: часть промпта (loss нет), сам ответ идёт с пробелом, как в обычном тексте
+            segs.append((m["prefix"], False))
+            segs.append((" " + m["content"], m["train"]))
+        else:
+            segs.append((m["content"], m["train"]))
         segs.append((IM_END, m["train"]))
         if j != len(msgs) - 1:
             segs.append(("\n", False))
@@ -672,24 +720,29 @@ def other_line(t, ln, rk, target_key, aliases, marks):
     return f"{t.alias}: {ln}"
 
 
-def build_messages(ctx, target, burst, mode, rng, session_aliases, aliases, marks):
+def build_messages(ctx, target, burst, mode, rng, session_aliases, aliases, marks, name_prefix=False):
     others = ", ".join(pick_others(ctx, session_aliases, target.alias))
     tmpl = rng.choice(SYS_NAMED if mode == "named" else SYS_BLEND)
     system = tmpl.format(p=target.alias, others=others)
+    named_prefix = name_prefix and mode == "named"   # в режиме blend имени нет
     msgs = [{"role": "system", "content": system, "train": False}]
     for t in ctx:
         if t.key == target.key:
             if msgs[-1]["role"] == "assistant":   # своя реплика после паузы: склеиваем с предыдущей
                 msgs[-1]["content"] += "\n" + "\n".join(t.lines)
             else:
-                msgs.append({"role": "assistant", "content": "\n".join(t.lines), "train": False})
+                head = f"{target.alias}: " if named_prefix else ""
+                msgs.append({"role": "assistant", "content": head + "\n".join(t.lines), "train": False})
         else:
             lines = "\n".join(other_line(t, ln, rk, target.key, aliases, marks) for ln, rk in zip(t.lines, t.reps))
             if msgs[-1]["role"] == "user":
                 msgs[-1]["content"] += "\n" + lines
             else:
                 msgs.append({"role": "user", "content": lines, "train": False})
-    msgs.append({"role": "assistant", "content": "\n".join(burst), "train": True})
+    last = {"role": "assistant", "content": "\n".join(burst), "train": True}
+    if named_prefix:
+        last["prefix"] = f"{target.alias}:"
+    msgs.append(last)
     return msgs
 
 
@@ -698,7 +751,8 @@ def build_sample(tok, args, rng, turns, i, mode, session_aliases, aliases):
     burst = target.tgt[:args.max_burst]
     ctx = turns[max(0, i - args.max_context_turns):i]
     for _ in range(64):
-        msgs = build_messages(ctx, target, burst, mode, rng, session_aliases, aliases, not args.no_reply_marks)
+        msgs = build_messages(ctx, target, burst, mode, rng, session_aliases, aliases, not args.no_reply_marks,
+                              args.name_prefix)
         ids, mask = encode(tok, msgs)
         if sum(mask) > args.max_target_tokens:
             if len(burst) > 1:
@@ -750,7 +804,8 @@ def write_split(out, name, samples):
         for s in samples:
             f.write(json.dumps({"id": s["id"], "mode": s["mode"], "persona": s.get("persona"), "source": s["source"],
                                 "train_last_only": s["mode"] != "extra",
-                                "messages": [{"role": m["role"], "content": m["content"]} for m in s["messages"]]},
+                                "messages": [{"role": m["role"], "content": m["content"], **({"prefix": m["prefix"]} if m.get("prefix") else {})}
+                                             for m in s["messages"]]},
                                ensure_ascii=False) + "\n")
     offs = np.zeros(len(samples) + 1, dtype=np.int64)
     for i, s in enumerate(samples):
@@ -798,6 +853,11 @@ def main():
     ap.add_argument("--max-target-tokens", type=int, default=MAX_TARGET_TOKENS)
     ap.add_argument("--max-burst", type=int, default=MAX_BURST_MSGS)
     ap.add_argument("--keep-openers", type=float, default=0.25, help="доля примеров, где ответ открывает беседу без контекста")
+    ap.add_argument("--name-prefix", action="store_true",
+                    help="в режиме named писать имя друга прямо перед ответом («Тимофей: …», в контексте тоже) — сильнее привязывает стиль к имени, "
+                         "чем одно имя в системном промпте. Меняет формат промпта: бот должен добавлять «Имя:» после <|im_start|>assistant")
+    ap.add_argument("--keep-mass-pings", action="store_true",
+                    help="не отбрасывать цели с @everyone/@here (по умолчанию такие реплики только в контексте)")
     ap.add_argument("--max-same-target", type=int, default=30, help="сколько раз один автор может иметь одинаковый ответ (лол, ок)")
     ap.add_argument("--max-per-author", type=int, default=0, help="потолок примеров на автора в train (0 = без потолка)")
     ap.add_argument("--val-frac", type=float, default=0.05, help="доля последних по времени сессий каждого чата в val")
@@ -865,6 +925,9 @@ def main():
                     continue
                 if t.cont:  # продолжение своей же реплики после паузы: только контекст, не цель
                     stats["skipped_continuation"] += 1
+                    continue
+                if t.ping and not args.keep_mass_pings:  # в контексте остаётся, учиться писать @everyone бот не должен
+                    stats["skipped_mass_ping"] += 1
                     continue
                 srng = random.Random(f"{args.seed}-{chat.idx}-{si}-{i}")
                 if i == 0 and srng.random() > args.keep_openers:
