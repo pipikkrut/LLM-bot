@@ -7,19 +7,13 @@ from transformers import AutoTokenizer, AutoModelForCausalLM
 # Путь к скачанной папке checkpoints_sft/best
 MODEL_PATH = "checkpoints"
 
-DEFAULT_PERSONA = "-"   # "-" = общий стиль компании (режим blend)
-DEFAULT_USER = "Аллах Великий"         # от чьего имени вы пишете по умолчанию
-MAX_HISTORY_TURNS = 10        # сколько последних сообщений помнить в диалоге
-MAX_CONTEXT_TOKENS = 850      # лимит промпта, чтобы вмещался в окно 1024
+DEFAULT_USER = "Аллах Великий"  # от чьего имени вы пишете по умолчанию
+MAX_HISTORY_TURNS = 10          # сколько последних реплик помнить в диалоге
+MAX_CONTEXT_TOKENS = 850        # лимит промпта под окно 1024
 
 IM_START = "<|im_start|>"
 IM_END = "<|im_end|>"
 
-SYS_NAMED = (
-    "Ты — {p}, участник дружеского чата. Пиши так, как написал бы {p}: его лексика, манера, "
-    "длина сообщений, пунктуация и эмодзи. Если нужно несколько сообщений подряд, пиши каждое с новой строки. "
-    "Остальные участники: {others}."
-)
 SYS_BLEND = (
     "Ты — участник дружеского чата. Пиши в манере этой компании: так, как обычно переписываются друзья. "
     "Если нужно несколько сообщений подряд, пиши каждое с новой строки. Участники чата: {others}."
@@ -45,10 +39,9 @@ if tokenizer.eos_token_id is not None and tokenizer.eos_token_id not in eos_ids:
 pad_id = tokenizer.pad_token_id if tokenizer.pad_token_id is not None else (eos_ids[-1] if eos_ids else 0)
 
 print("Model loaded on:", device)
-print("Доступные персоны: Тимофей, Матя, Витсей, Саня, Аллах Великий, Шап, Сливки, - (общий стиль)")
-print("Команды: /persona <имя или -> | /user <имя> | /reset | /exit\n")
+print("Режим: общий бот компании (blend)")
+print("Команды: /user <имя> | /reset | /exit  (несколько реплик можно писать через |)\n")
 
-persona = DEFAULT_PERSONA
 user_name = DEFAULT_USER
 history = []  # список (role, content)
 
@@ -66,7 +59,7 @@ def format_user_lines(raw_text: str, default_speaker: str) -> str:
     return "\n".join(out_lines)
 
 
-def build_prompt(curr_persona: str, turns: list) -> str:
+def build_prompt(turns: list) -> str:
     names = []
     for role, content in turns:
         if role == "user":
@@ -74,13 +67,10 @@ def build_prompt(curr_persona: str, turns: list) -> str:
                 m = SPEAKER_RE.match(ln)
                 if m:
                     who = m.group(1).strip()
-                    if who != curr_persona and who not in names:
+                    if who not in names:
                         names.append(who)
     others = ", ".join(names[:8]) or "—"
-    if curr_persona == "-":
-        system = SYS_BLEND.format(others=others)
-    else:
-        system = SYS_NAMED.format(p=curr_persona, others=others)
+    system = SYS_BLEND.format(others=others)
 
     parts = [f"{IM_START}system\n{system}{IM_END}"]
     for role, content in turns:
@@ -90,7 +80,7 @@ def build_prompt(curr_persona: str, turns: list) -> str:
 
 
 while True:
-    raw = input(f"[{user_name} -> {persona}]: ").strip()
+    raw = input(f"[{user_name} -> Бот]: ").strip()
     if not raw:
         continue
 
@@ -99,11 +89,6 @@ while True:
     if raw == "/reset":
         history.clear()
         print("[История очищена]")
-        continue
-    if raw.startswith("/persona "):
-        persona = raw.split(" ", 1)[1].strip() or "-"
-        history.clear()
-        print(f"[Персона: {persona}, история очищена]")
         continue
     if raw.startswith("/user "):
         user_name = raw.split(" ", 1)[1].strip() or DEFAULT_USER
@@ -119,15 +104,14 @@ while True:
     if len(history) > MAX_HISTORY_TURNS:
         history = history[-MAX_HISTORY_TURNS:]
 
-    # Если диалог стал длиннее MAX_CONTEXT_TOKENS — подрезаем самые старые реплики
     while len(history) > 1:
-        prompt = build_prompt(persona, history)
+        prompt = build_prompt(history)
         tok_len = len(tokenizer(prompt, add_special_tokens=False)["input_ids"])
         if tok_len <= MAX_CONTEXT_TOKENS:
             break
         history.pop(0)
 
-    prompt = build_prompt(persona, history)
+    prompt = build_prompt(history)
     inputs = tokenizer(prompt, return_tensors="pt", add_special_tokens=False)
     input_len = inputs["input_ids"].shape[1]
     inputs = {k: v.to(device) for k, v in inputs.items()}
@@ -157,6 +141,5 @@ while True:
         else:
             history.append(("assistant", reply))
 
-    label = "Бот" if persona == "-" else persona
-    print(f"{label}: {reply}")
+    print(f"Бот: {reply}")
     print(f"Скорость: {len(generated_ids) / elapsed:.2f} токенов/сек\n")
