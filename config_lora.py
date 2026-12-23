@@ -5,7 +5,7 @@ CONFIG = {
     # БАЗОВАЯ модель (не результат SFT): токенизатор Qwen3 тот же, что у 0.6B, поэтому val loss сопоставим с полным SFT.
     # Для пилота: "Qwen/Qwen3-1.7B-Base" (нужен интернет в Kaggle) или путь к папке/датасету с этой моделью.
     "MODEL_NAME": "Qwen/Qwen3-1.7B-Base",
-    "DATA_DIR": "data/sft",         # ждёт {train,val}_ids.bin, _mask.bin, _index.npy из prepare_sft.py
+    "DATA_DIR": "data/sft_blend",         # ждёт {train,val}_ids.bin, _mask.bin, _index.npy из prepare_sft.py
     "CKPT_DIR": "checkpoints_lora",       # отдельная папка: best/ = адаптер, ckpt_last.pt = адаптер + оптимизатор + шаг
     "BLOCK_SIZE": 1024,                   # макс. длина примера = --max-tokens в prepare_sft.py; более длинные пропускаются
     "GRAD_CHECKPOINT": False,             # True экономит память ценой скорости (~+30% времени); для 4B нужен True
@@ -41,6 +41,6 @@ CONFIG = {
     "GENERAL_EVAL_WINDOWS": 64,
     "GENERAL_EVAL_BLOCK": 512,
     "SAMPLES_PER_EVAL": 3,                # сколько ответов модели показывать при каждой оценке
-    "MAX_HOURS": 11,                      # лимит одной сессии Kaggle (0 = без лимита), с автосохранением
+    "MAX_HOURS": 10,                      # лимит одной сессии Kaggle (0 = без лимита), с автосохранением
     "LOG_INTERVAL": 5,
 }
